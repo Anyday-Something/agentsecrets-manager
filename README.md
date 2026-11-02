@@ -55,6 +55,7 @@ Prefer a browser tab? Run `python3 agentsecrets_gui.py`; it opens the browser fo
 
 | Area | Actions |
 |---|---|
+| Machines | switch between this Mac and ssh machines, add, remove |
 | Workspaces | switch, create |
 | Projects | list, create, rename and edit the description, delete |
 | Secrets | add, set or change per environment, unset, delete everywhere, filter, import a pasted `.env`, click to copy the name |
@@ -63,6 +64,18 @@ Prefer a browser tab? Run `python3 agentsecrets_gui.py`; it opens the browser fo
 | Allowed domains | list, add several at once, remove, view recent activity |
 
 AgentSecrets has three fixed environments (`development`, `staging`, `production`). Changes to production, and deleting a project, ask for your AgentSecrets password, just like the CLI. You type it once, inline, and it stays in memory only while the app runs. It is never written to disk.
+
+## Remote machines
+
+The **Machine** picker at the top of the sidebar manages the AgentSecrets setup on another machine over ssh. Click **+** and enter `user@host` or a `Host` from `~/.ssh/config`. Every feature works there, on that machine's own login and keychain.
+
+The remote machine needs the `agentsecrets` CLI, installed and logged in, and `/usr/bin/python3` for moves and drag & drop. Nothing else is installed on it. Key login must work without a prompt, so run `ssh user@host` once in Terminal first to accept the host key and check it.
+
+Good to know:
+
+- The app only ever uses `ssh` from your Mac, with your keys and config. One shared connection stays open for 10 minutes after the last call, so commands stay quick.
+- Project folders live in `~/.local/share/agentsecrets-manager/projects/` on the remote. Key-name caches stay on your Mac, in `hosts/<machine>/`.
+- Like on your Mac, `secrets set` takes values as command arguments. They travel encrypted over ssh, but other users on that machine could see them in the process list for a moment, so use a machine you trust.
 
 ## How it works
 
@@ -79,6 +92,7 @@ Some details worth knowing:
 - **Local first.** Key names (never values) are cached in `snapshot.json`. Reads run in parallel, writes run one at a time, and all projects are preloaded at startup.
 - **Snappy CLI calls.** Commands run with `TERM=screen-256color`, so the CLI's terminal library never probes for colours or the cursor position. That saves about 5 seconds per command.
 - **Unset keys.** AgentSecrets stores a key only once it has a value. A key with no value anywhere (just added, or dragged in) is kept locally in `unset_keys.json` until you set it.
+- **Remote commands** use `ssh -tt`, so the CLI's prompts are answered exactly as they are locally.
 - **Locked down.** The server checks the `Host` header, so other websites can't drive it, and every API call needs a random token created on each run. The page itself carries no token: the app opens it as `http://127.0.0.1:8787/#t=…` (the fragment never reaches the server), and the URL is kept in a file only you can read, so other users and processes on the Mac can't pick it up.
 
 Logs are written to `~/Library/Logs/AgentSecretsManager.log`.

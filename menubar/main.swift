@@ -120,7 +120,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         } else {
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            // The web view must be first responder, or WebKit doesn't draw the text caret.
+            if let window = popover.contentViewController?.view.window {
+                window.makeKey()
+                window.makeFirstResponder(webView)
+            }
         }
     }
 

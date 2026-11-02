@@ -35,6 +35,7 @@ button.icon { border: none; background: none; padding: 3px 7px; color: var(--mut
 button.icon:hover { color: var(--text); background: var(--hover); }
 button:disabled { opacity: .5; cursor: default; }
 input, select { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 6px 9px; outline: none; }
+input, textarea { caret-color: var(--accent-ink); }
 input:focus, select:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--sel); }
 
 aside { width: 250px; flex: none; background: var(--side); border-right: 1px solid var(--line);
@@ -44,7 +45,7 @@ aside { width: 250px; flex: none; background: var(--side); border-right: 1px sol
 .label { font-size: 11px; text-transform: uppercase; letter-spacing: .05em; color: var(--muted);
   padding: 0 6px; display: flex; justify-content: space-between; align-items: center; }
 .label button { font-size: 16px; line-height: 1; }
-#workspace { width: 100%; }
+#workspace, #host { width: 100%; }
 .plist { display: flex; flex-direction: column; gap: 1px; }
 .pitem { padding: 7px 9px; border-radius: 7px; cursor: pointer; display: flex; flex-direction: column; }
 .pitem:hover { background: var(--hover); }
@@ -136,8 +137,18 @@ button.icon:disabled { opacity: .35; }
 #toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--text); color: var(--bg);
   padding: 9px 16px; border-radius: 9px; font-size: 13px; opacity: 0; transition: opacity .2s; pointer-events: none; z-index: 20; max-width: 80vw; }
 #toast.show { opacity: .95; }
-#busy { position: fixed; top: 0; left: 0; right: 0; height: 2px; background: var(--accent); transform-origin: left; animation: load 1.2s ease-in-out infinite; display: none; z-index: 30; }
-@keyframes load { 0% { transform: scaleX(0); } 50% { transform: scaleX(.7); } 100% { transform: scaleX(1); opacity: 0; } }
+#toast.err { background: var(--danger); color: #fff; }
+.brand .grow { flex: 1; }
+.brand .tools { display: flex; align-items: center; gap: 2px; font-weight: 500; }
+.brand .tools .spin { margin-right: 4px; }
+#btn-err { width: auto; padding: 0 6px; gap: 3px; font-size: 12px; }
+.errlist { display: flex; flex-direction: column; gap: 8px; max-height: 300px; overflow: auto; }
+.errlist .when { font-size: 11px; color: var(--muted); }
+.errlist .err { margin-top: 2px; }
+.ctxmenu { position: fixed; z-index: 40; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 4px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.18); display: flex; flex-direction: column; min-width: 170px; }
+.ctxmenu button { border: none; background: none; text-align: left; padding: 6px 10px; border-radius: 5px; }
+.ctxmenu button:hover { background: var(--sel); }
 .spin { display: inline-block; width: 14px; height: 14px; border: 2px solid var(--line); border-top-color: var(--accent); border-radius: 50%; animation: r .8s linear infinite; vertical-align: -2px; }
 @keyframes r { to { transform: rotate(360deg); } }
 
@@ -148,13 +159,22 @@ th.env:nth-of-type(4) { color: var(--warn); }
 .act-added { color: var(--ok); font-weight: 600; font-size: 12px; text-transform: uppercase; }
 .act-removed { color: var(--danger); font-weight: 600; font-size: 12px; text-transform: uppercase; }
 .tab.sel, a { color: var(--accent-ink); }
-#busy { background: var(--accent); }
 </style>
 </head>
 <body>
-<div id="busy"></div>
 <aside>
-  <div class="brand"><span class="dot"></span>AgentSecrets</div>
+  <div class="brand"><span class="dot"></span>AgentSecrets<span class="grow"></span><span class="tools">
+    <button class="icon danger tip-r" onclick="showErrors()" data-tip="Something failed — click for details" id="btn-err" hidden></button>
+    <span class="spin" id="busyspin" title="Working…" hidden></span>
+    <button class="icon tip-r" onclick="refreshAll(true)" data-tip="Refresh / sync" id="btn-refresh"></button>
+  </span></div>
+  <div>
+    <div class="label">Machine <span>
+      <button class="icon tip-r" data-tip="Remove this machine" onclick="removeHost()" id="btn-rmhost" hidden></button>
+      <button class="icon tip-r" data-tip="Add an ssh machine" onclick="addHost()" id="btn-addhost"></button>
+    </span></div>
+    <div style="padding:6px 4px 0"><select id="host" onchange="switchHost(this.value)"></select></div>
+  </div>
   <div>
     <div class="label">Workspace <button class="icon tip-r" data-tip="New workspace" onclick="newWorkspace()" id="btn-newws"></button></div>
     <div style="padding:6px 4px 0"><select id="workspace" onchange="switchWorkspace(this.value)"></select></div>
@@ -165,7 +185,6 @@ th.env:nth-of-type(4) { color: var(--warn); }
   <div class="foot">
     <div id="who"></div>
     <div style="display:flex; gap:2px">
-      <button class="icon tip-up tip-l" onclick="refreshAll()" data-tip="Refresh everything" id="btn-refresh"></button>
       <button class="icon tip-up tip-l" onclick="quit()" data-tip="Quit" id="btn-quit"></button>
     </div>
   </div>
@@ -198,25 +217,40 @@ const I = {
   unset: svg('<circle cx="12" cy="12" r="8"/><path d="M6.5 17.5l11-11"/>'),
   refresh: svg('<path d="M20 11a8 8 0 0 0-14.5-4.5L4 8M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16M20 20v-4h-4"/>'),
   power: svg('<path d="M12 3v8M6.4 6.4a8 8 0 1 0 11.2 0"/>'),
+  alert: svg('<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17v.5"/>'),
   globe: svg('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.5 2.5 3.5 5.5 3.5 8.5s-1 6-3.5 8.5c-2.5-2.5-3.5-5.5-3.5-8.5s1-6 3.5-8.5z"/>'),
 };
-const state = { projects: [], project: null, secrets: [], search: "", edit: null, editValue: "", ask: null, askRow: null,
+const state = { host: "", projects: [], project: null, secrets: [], search: "", edit: null, editValue: "", ask: null, askRow: null,
   adding: false, saving: new Set(), drag: null, busyMsg: null, pw: null, pwAsk: null,
-  cache: {}, inflight: {}, view: "project", allow: null, allowErr: null, allowAsk: null, allowInput: "" };
+  cache: {}, inflight: {}, view: "project", allow: null, allowErr: null, allowAsk: null, allowInput: "", errors: [] };
 
 // ---------- api ----------
 let busyCount = 0;
-function busy(d) { busyCount += d; document.getElementById("busy").style.display = busyCount > 0 ? "block" : "none"; }
+function busy(d) { busyCount += d; $("#busyspin").hidden = busyCount <= 0; }
+// What a GET is loading, for error messages.
+function loadLabel(path) {
+  const u = new URL(path, location.href), p = u.searchParams.get("project");
+  return p ? `Loading secrets of ${p}` : "Loading " + u.pathname.replace("/api/", "");
+}
 async function api(path, body) {
   busy(1);
+  const host = state.host, headers = { "X-Token": TOKEN, "X-Host": host };
   try {
-    const r = await fetch(path, body === undefined
-      ? { headers: { "X-Token": TOKEN } }
-      : { method: "POST", headers: { "X-Token": TOKEN, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    let r;
+    try {
+      r = await fetch(path, body === undefined
+        ? { headers }
+        : { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+    } catch (e) { throw new Error("Can't reach the AgentSecrets server — is it still running?"); }
     const j = await r.json().catch(() => ({ error: "Bad response from server" }));
     if (r.status === 403) throw new Error("This page has no valid session. Open it from the AgentSecrets app or the link printed in the terminal.");
+    if (host !== state.host) return new Promise(() => {}); // from a machine we've left: drop it
     if (!r.ok) throw new Error(j.error || r.statusText);
     return j;
+  } catch (e) {
+    // Failed loads are always logged; failed saves are logged by fail() where they're handled.
+    if (body === undefined && host === state.host) logError(loadLabel(path), e.message);
+    throw e;
   } finally { busy(-1); }
 }
 const act = (name, body) => api("/api/do/" + name, body);
@@ -224,7 +258,28 @@ const act = (name, body) => api("/api/do/" + name, body);
 // ---------- ui helpers ----------
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-function toast(msg) { const t = $("#toast"); t.textContent = msg; t.classList.add("show"); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), 2600); }
+function toast(msg, err = false) {
+  const t = $("#toast"); t.textContent = msg; t.classList.toggle("err", err); t.classList.add("show");
+  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove("show"), err ? 6000 : 2600);
+}
+
+// ---------- errors (kept until cleared, shown by the ⚠ button in the sidebar) ----------
+const firstLines = (msg) => String(msg).split("\n").filter(Boolean).slice(0, 3).join(" — ");
+function logError(what, msg) {
+  state.errors.unshift({ what, msg, at: new Date() });
+  state.errors.length = Math.min(state.errors.length, 30);
+  renderErrors();
+  toast(`⚠️ ${what} failed: ${firstLines(msg)}`, true);
+}
+function renderErrors() {
+  const b = $("#btn-err"), n = state.errors.length;
+  b.hidden = !n; b.innerHTML = `${I.alert}${n > 1 ? n : ""}`;
+}
+async function showErrors() {
+  const list = state.errors.map((e) => `<div><div class="when">${e.at.toLocaleTimeString()} · ${esc(e.what)}</div><pre class="err">${esc(e.msg)}</pre></div>`).join("");
+  const r = await dialog({ title: "Errors", text: `<div class="errlist">${list}</div>`, ok: "Clear" });
+  if (r) { state.errors = []; renderErrors(); }
+}
 
 // Generic dialog: fields = [{name,label,type,value,placeholder,options}]; returns values or null.
 function dialog({ title, text, fields = [], ok = "OK", danger = false, run }) {
@@ -277,7 +332,7 @@ const needsPw = (env) => env === "production" || env === "all";
 function applyStatus(s) {
   if (!s) return true;
   if (!s.loggedIn) {
-    $("#main").innerHTML = `<div class="empty"><h2>Not logged in</h2>Run <code>agentsecrets login</code> in Terminal, then click Refresh.<pre class="err" style="text-align:left;margin-top:16px">${esc(s.raw)}</pre></div>`;
+    $("#main").innerHTML = `<div class="empty"><h2>Not logged in</h2>Run <code>${state.host ? `ssh ${esc(state.host)}` : "agentsecrets login"}</code> in Terminal${state.host ? ", then <code>agentsecrets login</code> there" : ""}, and click Refresh.<pre class="err" style="text-align:left;margin-top:16px">${esc(s.raw)}</pre></div>`;
     return false;
   }
   $("#who").textContent = s.info["Logged in as"] || "";
@@ -289,7 +344,8 @@ function applyWorkspaces(ws) {
 }
 function applyProjects(ps) {
   if (!ps) return;
-  state.projects = ps;
+  // The CLI prints "—" for a project without a description.
+  state.projects = ps.map((p) => (/^[—-]?$/.test((p.description || "").trim()) ? { ...p, description: "" } : p));
   if (state.project && !ps.find((p) => p.name === state.project)) state.project = null;
   if (!state.project && ps.length) state.project = (ps.find((p) => p.active) || ps[0]).name;
   renderProjects();
@@ -324,7 +380,8 @@ async function loadSecrets() {
   else { state.secrets = []; renderMain(true); }
   if (!busyProject(p)) refreshSecrets(p);
 }
-async function refreshAll() {
+async function refreshAll(manual = false) {
+  if (manual) { state.errors = []; renderErrors(); }
   // 1. Instant: last snapshot.
   try {
     const snap = await api("/api/snapshot");
@@ -334,12 +391,45 @@ async function refreshAll() {
   } catch (e) { /* no snapshot yet */ }
   // 2. Fresh: CLI lists in parallel, then every project's secrets in parallel.
   const [ok, err] = await Promise.all([loadStatus(), Promise.all([loadWorkspaces(), loadProjects()]).then(() => null, (e) => e)]);
-  if (!ok) return;
+  if (!ok) { renderProjects(); return; }
   if (err) { $("#main").innerHTML = `<div class="empty"><h2>Something went wrong</h2><pre class="err" style="text-align:left">${esc(err.message)}</pre></div>`; return; }
   if (state.project && !state.cache[state.project]) loadSecrets();
   const order = [state.project, ...state.projects.map((p) => p.name).filter((n) => n !== state.project)].filter(Boolean);
   order.forEach((n) => { if (!busyProject(n)) refreshSecrets(n); });
   api("/api/allowlist").then((a) => { state.allow = a; if (state.view === "allowlist") renderAllowlist(); }, () => {});
+}
+
+// ---------- machines ----------
+function applyHosts(h) {
+  state.host = h.active || "";
+  $("#host").innerHTML = [`<option value="">This Mac</option>`, ...h.hosts.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`)].join("");
+  $("#host").value = state.host;
+  $("#btn-rmhost").hidden = !state.host;
+}
+// Each machine has its own login, projects and cache; nothing carries over.
+function showHost(h) {
+  applyHosts(h);
+  Object.assign(state, { projects: [], project: null, secrets: [], cache: {}, inflight: {}, pw: null, allow: null, allowErr: null, view: "project" });
+  resetEditing();
+  $("#who").textContent = ""; $("#workspace").innerHTML = "";
+  $("#projects").innerHTML = `<div class="pitem"><span class="spin"></span></div>`;
+  $("#main").innerHTML = `<div class="empty"><span class="spin"></span></div>`;
+  refreshAll();
+}
+async function switchHost(host) {
+  try { showHost((await act("host.select", { ssh: host })).result); }
+  catch (e) { fail(e, "Switching machine"); $("#host").value = state.host; }
+}
+async function addHost() {
+  const r = await dialog({ title: "Add an ssh machine", text: "Uses your own ssh setup. Key login has to work without a prompt, and the machine needs the agentsecrets CLI.",
+    fields: [{ name: "ssh", label: "ssh destination", placeholder: "user@host" }], ok: "Connect",
+    run: async (v) => (await act("host.add", { ssh: v.ssh })).result });
+  if (r) showHost(r);
+}
+async function removeHost() {
+  if (!confirm(`Remove ${state.host} from this list? Nothing on that machine changes.`)) return;
+  try { showHost((await act("host.remove", { ssh: state.host })).result); }
+  catch (e) { fail(e, "Removing machine"); }
 }
 
 // ---------- rendering ----------
@@ -350,6 +440,7 @@ function renderProjects() {
     <span>${esc(p.name)}</span>${p.description ? `<span class="d">${esc(p.description)}</span>` : ""}</div>`).join("");
   $("#navallow").classList.toggle("sel", state.view === "allowlist");
   el.querySelectorAll(".pitem[data-name]").forEach((d) => {
+    d.oncontextmenu = (e) => projectMenu(e, d.dataset.name);
     d.onclick = () => {
       if (state.view === "project" && state.project === d.dataset.name) return;
       const same = state.project === d.dataset.name;
@@ -537,7 +628,7 @@ async function withPw(env, fn) {
   try { await fn(pw); return true; }
   catch (e) { if (/incorrect password/i.test(e.message)) state.pw = null; throw e; }
 }
-function fail(e) { toast("⚠️ " + e.message.split("\n").filter(Boolean).slice(0, 3).join(" — ")); }
+function fail(e, what = "Saving") { logError(what, e.message); }
 const find = (key) => state.secrets.find((s) => s.key === key);
 
 // ---------- secret actions (all inline, optimistic) ----------
@@ -561,7 +652,7 @@ async function optimistic({ projects, cells = [], apply, run, done, failMsg }) {
   catch (e) {
     before.forEach(([p, rows]) => { state.cache[p] = rows; if (state.project === p) state.secrets = rows; });
     if (/incorrect password/i.test(e.message)) state.pw = null;
-    fail(e);
+    fail(e, failMsg);
   } finally {
     cells.forEach((c) => state.saving.delete(c));
     projects.forEach((p) => { state.inflight[p]--; rerender(p); });
@@ -587,7 +678,7 @@ async function saveCell(key, env, value) {
   if (env === "production" && !password) return renderMain();
   optimistic({ projects: [project], cells: [cellId(key, env)],
     apply: () => upsert(project, key, { [env]: true, placeholder: false }),
-    run: () => act("secret.set", { project, key, value, env, password }) });
+    run: () => act("secret.set", { project, key, value, env, password }), failMsg: `Saving ${key} (${env})` });
 }
 async function unsetCell(key, env) {
   const project = state.project;
@@ -601,7 +692,7 @@ async function unsetCell(key, env) {
     run: async () => {
       await act("secret.delete", { project, key, env, password });
       if (last) await act("secret.addkey", { project, key });  // keep the key listed, unset
-    } });
+    }, failMsg: `Unsetting ${key} (${env})` });
 }
 async function deleteRow(key) {
   const project = state.project, row = findIn(project, key);
@@ -614,7 +705,7 @@ async function deleteRow(key) {
     run: async () => {
       for (const env of envs) await act("secret.delete", { project, key, env, password });
       await act("secret.unsetkey", { project, key });
-    } });
+    }, failMsg: `Deleting ${key}` });
 }
 async function addKey(key) {
   if (!key) return;
@@ -623,7 +714,7 @@ async function addKey(key) {
   const project = state.project;
   upsert(project, key, { placeholder: true });
   startEdit(key, "development");
-  act("secret.addkey", { project, key }).catch((e) => { state.cache[project] = listOf(project).filter((s) => s.key !== key); rerender(project); fail(e); });
+  act("secret.addkey", { project, key }).catch((e) => { state.cache[project] = listOf(project).filter((s) => s.key !== key); rerender(project); fail(e, `Adding ${key}`); });
 }
 // Drag = move, ⌥-drag = copy. Either a whole key onto another project (each
 // environment keeps its value), or one value onto another environment.
@@ -633,7 +724,7 @@ async function runTransfer({ key, to, move, fromEnv = null, toEnv = null }) {
     return optimistic({ projects: [project, to],
       apply: () => { upsert(to, key, { placeholder: true }); if (move) state.cache[project] = listOf(project).filter((s) => s.key !== key); },
       run: async () => { await act("secret.copykeys", { from: project, to, keys: [key] }); if (move) await act("secret.unsetkey", { project, key }); },
-      done: `${move ? "Moved" : "Copied"} ${key} to ${to}` });
+      done: `${move ? "Moved" : "Copied"} ${key} to ${to}`, failMsg: `${move ? "Moving" : "Copying"} ${key}` });
   }
   const envs = fromEnv ? [fromEnv, toEnv] : ENVS.filter((e) => row[e]);
   const password = await pwFor(...envs);
@@ -650,6 +741,7 @@ async function runTransfer({ key, to, move, fromEnv = null, toEnv = null }) {
       }
     },
     run: () => act("secret.transfer", { from: project, to, keys: [key], move, fromEnv, toEnv, password, present }),
+    failMsg: `${move ? "Moving" : "Copying"} ${key}`,
     done: fromEnv ? `${move ? "Moved" : "Copied"} ${key}: ${fromEnv} → ${toEnv}` : `${move ? "Moved" : "Copied"} ${key} to ${to}`,
   });
 }
@@ -702,7 +794,7 @@ async function allowAction(msg, name, body) {
   if (!password) return false;
   state.busyMsg = msg; renderAllowlist();
   try { await act(name, { ...body, password }); return true; }
-  catch (e) { if (/incorrect password/i.test(e.message)) state.pw = null; fail(e); return false; }
+  catch (e) { if (/incorrect password/i.test(e.message)) state.pw = null; fail(e, msg.replace(/…$/, "")); return false; }
   finally { state.busyMsg = null; }
 }
 async function addDomains(text) {
@@ -719,7 +811,7 @@ async function removeDomain(domain) {
 
 async function switchWorkspace(name) {
   try { await act("workspace.switch", { name }); toast("Switched to " + name); state.project = null; await loadProjects(); state.view === "allowlist" ? openAllowlist() : loadSecrets(); }
-  catch (e) { fail(e); loadWorkspaces(); }
+  catch (e) { fail(e, "Switching workspace"); loadWorkspaces(); }
 }
 async function newWorkspace() {
   const r = await dialog({ title: "New workspace", fields: [{ name: "name", label: "Name" }], ok: "Create",
@@ -731,17 +823,45 @@ async function newProject() {
     run: async (v) => { if (!v.name.trim()) throw new Error("Name is required"); await act("project.create", { name: v.name.trim(), description: v.description }); return v; } });
   if (r) { toast("Project created"); state.project = r.name.trim(); await loadProjects(); loadSecrets(); }
 }
-async function editProject() {
-  const p = state.projects.find((x) => x.name === state.project);
-  const r = await dialog({ title: "Edit project", text: "Leave a field blank to keep it unchanged.",
-    fields: [{ name: "newName", label: "Name", value: p.name }, { name: "description", label: "Description", value: p.description }], ok: "Save",
+// only: "name" or "description" to edit just that field (from the right-click menu).
+async function editProject(name = state.project, only = null) {
+  const p = state.projects.find((x) => x.name === name);
+  if (!p) return;
+  const fields = [{ name: "newName", label: "Name", value: p.name }, { name: "description", label: "Description", value: p.description || "", placeholder: "What this project is for" }]
+    .filter((f) => !only || f.name === (only === "name" ? "newName" : "description"));
+  const r = await dialog({ title: only === "name" ? `Rename “${p.name}”` : only === "description" ? `Description of “${p.name}”` : "Edit project",
+    text: only === "name" ? "" : "A blank description keeps the current one.", fields, ok: "Save",
     run: async (v) => {
-      const body = { name: p.name, newName: v.newName.trim() === p.name ? "" : v.newName.trim(), description: v.description === p.description ? "" : v.description };
+      const newName = (v.newName ?? p.name).trim(), description = v.description ?? "";
+      const body = { name: p.name, newName: newName === p.name ? "" : newName, description: description === (p.description || "") ? "" : description };
+      if (!newName) throw new Error("Name is required");
       if (!body.newName && !body.description) return v;
-      await act("project.update", body); return v;
+      await act("project.update", body); return { ...v, newName: body.newName };
     } });
-  if (r) { if (r.newName.trim()) state.project = r.newName.trim(); toast("Project saved"); await loadProjects(); renderMain(); }
+  if (!r) return;
+  if (r.newName) {
+    if (state.cache[p.name]) { state.cache[r.newName] = state.cache[p.name]; delete state.cache[p.name]; }
+    if (state.project === p.name) state.project = r.newName;
+  }
+  toast("Project saved"); await loadProjects(); renderMain();
 }
+
+// Right-click menu on a project in the sidebar.
+function projectMenu(e, name) {
+  e.preventDefault();
+  closeMenu();
+  const m = document.createElement("div");
+  m.className = "ctxmenu"; m.id = "ctxmenu";
+  m.innerHTML = `<button data-a="name">Rename…</button><button data-a="description">${state.projects.find((p) => p.name === name)?.description ? "Edit description…" : "Add description…"}</button>`;
+  document.body.appendChild(m);
+  m.style.left = Math.min(e.clientX, innerWidth - m.offsetWidth - 8) + "px";
+  m.style.top = Math.min(e.clientY, innerHeight - m.offsetHeight - 8) + "px";
+  m.querySelectorAll("button").forEach((b) => { b.onclick = () => { closeMenu(); editProject(name, b.dataset.a); }; });
+}
+function closeMenu() { $("#ctxmenu")?.remove(); }
+addEventListener("mousedown", (e) => { if (!e.target.closest?.("#ctxmenu")) closeMenu(); });
+addEventListener("keydown", (e) => { if (e.key === "Escape") closeMenu(); });
+addEventListener("blur", closeMenu);
 async function deleteProject() {
   const name = state.project;
   const r = await dialog({ title: `Delete “${name}”?`, text: "This deletes the project and all of its secrets in every environment. It cannot be undone.",
@@ -792,8 +912,9 @@ async function quit() {
 
 // Static sidebar icons.
 $("#btn-newws").innerHTML = I.plus; $("#btn-newproj").innerHTML = I.plus;
+$("#btn-addhost").innerHTML = I.plus; $("#btn-rmhost").innerHTML = I.x;
 $("#btn-refresh").innerHTML = I.refresh; $("#btn-quit").innerHTML = I.power; $("#ic-globe").innerHTML = I.globe;
-refreshAll();
+api("/api/hosts").then(applyHosts, () => {}).finally(refreshAll);
 </script>
 </body>
 </html>
