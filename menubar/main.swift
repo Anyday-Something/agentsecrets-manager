@@ -35,6 +35,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         popover.contentViewController = vc
         popover.contentSize = NSSize(width: 880, height: 600)
         popover.behavior = .transient
+        // Activating from a status-bar click is asynchronous: the popover window cannot become key until the app is
+        // active, so the focus set right after show() can be ignored. Re-assert it once activation completes.
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            guard let self = self, self.popover.isShown else { return }
+            self.focusWebView()
+        }
         loadWhenReady(attempts: 40)
     }
 
@@ -120,8 +126,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         } else {
             NSApp.activate(ignoringOtherApps: true)
             popover.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
-            popover.contentViewController?.view.window?.makeKey()
+            focusWebView()
         }
+    }
+
+    /// The web view must be first responder of a key window, or WebKit doesn't draw the text caret. Resigning and
+    /// retaking first responder (even from the web view itself) makes WebKit re-evaluate that state; the page keeps
+    /// its focused element.
+    func focusWebView() {
+        guard let window = popover.contentViewController?.view.window else { return }
+        window.makeKey()
+        window.makeFirstResponder(nil)
+        window.makeFirstResponder(webView)
     }
 
     @objc func openInBrowser() { if let url = appURL { NSWorkspace.shared.open(url) } }
