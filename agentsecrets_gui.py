@@ -502,6 +502,11 @@ def valid_domain(d):
 # project starts as a local placeholder: shown as "Unset" in every environment
 # until you give it a value somewhere.
 
+# Requests run in parallel; without this lock a refresh could write back a list
+# read just before a key was added, and drop that key.
+PENDING_LOCK = threading.RLock()
+
+
 def load_pending():
     return _read_json(data_file("unset_keys.json"))
 
@@ -514,30 +519,35 @@ def save_pending(data):
 
 
 def add_pending(project, keys):
-    data = load_pending()
-    data[project] = data.get(project, []) + list(keys)
-    save_pending(data)
+    with PENDING_LOCK:
+        data = load_pending()
+        data[project] = data.get(project, []) + list(keys)
+        save_pending(data)
 
 
 def remove_pending(project, keys):
-    data = load_pending()
-    data[project] = [k for k in data.get(project, []) if k not in keys]
-    save_pending(data)
+    with PENDING_LOCK:
+        data = load_pending()
+        data[project] = [k for k in data.get(project, []) if k not in keys]
+        save_pending(data)
 
 
 def rename_pending(old, new):
-    data = load_pending()
-    if old in data:
-        data[new] = data.get(new, []) + data.pop(old)
-        save_pending(data)
+    with PENDING_LOCK:
+        data = load_pending()
+        if old in data:
+            data[new] = data.get(new, []) + data.pop(old)
+            save_pending(data)
 
 
 def secrets_with_pending(project):
     keys = list_secrets(project)
     known = {s["key"] for s in keys}
-    pending = [k for k in load_pending().get(project, []) if k not in known]
-    if len(pending) != len(load_pending().get(project, [])):
-        remove_pending(project, known)  # placeholders that now have a value somewhere
+    with PENDING_LOCK:
+        saved = load_pending().get(project, [])
+        pending = [k for k in saved if k not in known]
+        if len(pending) != len(saved):
+            remove_pending(project, known)  # placeholders that now have a value somewhere
     for k in pending:
         keys.append({"key": k, "development": False, "staging": False, "production": False, "placeholder": True})
     return sorted(keys, key=lambda s: s["key"])
