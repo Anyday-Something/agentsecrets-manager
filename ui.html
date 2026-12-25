@@ -222,7 +222,7 @@ const I = {
 };
 const state = { host: "", projects: [], project: null, secrets: [], search: "", edit: null, editValue: "", ask: null, askRow: null,
   adding: false, saving: new Set(), drag: null, busyMsg: null, pw: null, pwAsk: null,
-  cache: {}, inflight: {}, view: "project", allow: null, allowErr: null, allowAsk: null, allowInput: "", errors: [] };
+  cache: {}, inflight: {}, seq: {}, view: "project", allow: null, allowErr: null, allowAsk: null, allowInput: "", errors: [] };
 
 // ---------- api ----------
 let busyCount = 0;
@@ -361,13 +361,16 @@ async function loadWorkspaces() { applyWorkspaces(await api("/api/workspaces"));
 async function loadProjects() { applyProjects(await api("/api/projects")); }
 
 const busyProject = (p) => (state.inflight[p] || 0) > 0;
-// Fetch one project's list from the cloud; apply it unless a change is in flight.
+const nextSeq = (p) => (state.seq[p] = (state.seq[p] || 0) + 1);
+// Fetch one project's list from the cloud. Dropped if a change or a newer fetch began meanwhile:
+// it would show the list from before that change. optimistic() fetches again once changes settle.
 async function refreshSecrets(project) {
+  const seq = nextSeq(project);
   try {
     const list = await api("/api/secrets?project=" + encodeURIComponent(project));
-    if (busyProject(project)) return;
+    if (state.seq[project] !== seq) return;
     state.cache[project] = list;
-    if (state.project === project && state.view === "project" && !state.edit && !state.adding) { state.secrets = list; renderMain(); }
+    rerender(project);
   } catch (e) {
     if (state.project === project && !state.cache[project]) renderMain(false, e.message);
   }
@@ -385,7 +388,7 @@ async function refreshAll(manual = false) {
   // 1. Instant: last snapshot.
   try {
     const snap = await api("/api/snapshot");
-    Object.assign(state.cache, snap.secrets || {});
+    state.cache = { ...snap.secrets, ...state.cache };  // what's in memory is newer than the snapshot
     applyStatus(snap.status); applyWorkspaces(snap.workspaces); applyProjects(snap.projects);
     if (state.project) loadSecrets();
   } catch (e) { /* no snapshot yet */ }
@@ -476,7 +479,7 @@ function editorRow(s) {
   const asking = state.ask && state.ask.key === s.key && state.ask.env === env;
   return `<tr class="editrow"><td colspan="3"><div class="editor">
     <span class="tag ${s[env] ? "on" : "off"}">${SHORT[env]}</span>
-    <input type="text" data-edit spellcheck="false" autocomplete="off" placeholder="${s[env] ? "New" : ""} ${env} value for ${esc(s.key)} — ↵ save · esc cancel" value="${esc(state.editValue)}">
+    <input type="text" data-edit="${esc(cellId(s.key, env))}" spellcheck="false" autocomplete="off" placeholder="${s[env] ? "New" : ""} ${env} value for ${esc(s.key)} — ↵ save · esc cancel" value="${esc(state.editValue)}">
     <button class="icon" data-save data-tip="Save (↵)">${I.check}</button>
     ${s[env] ? (asking
       ? `<span class="confirm">Unset ${SHORT[env]}?</span><button class="icon danger" data-yes data-tip="Yes, unset">${I.check}</button><button class="icon" data-no data-tip="Keep it">${I.x}</button>`
@@ -495,6 +498,11 @@ function renderMain(loading = false, error = null) {
   // Keep the scroll position across re-renders (reset only when switching projects).
   const scrollY = state.resetScroll ? 0 : ($("#main .content")?.scrollTop || 0);
   state.resetScroll = false;
+  const inputs = () => [...m.querySelectorAll("input")];
+  const idOf = (el) => el.id || el.dataset.edit;
+  const active = document.activeElement;
+  const held = m.contains(active) && active.tagName === "INPUT" ? { id: idOf(active), start: active.selectionStart, end: active.selectionEnd } : null;
+  const typed = new Map(inputs().map((el) => [idOf(el), el.value]));
   const p = state.projects.find((x) => x.name === state.project) || {};
   const rows = state.secrets.filter((s) => s.key.toLowerCase().includes(state.search.toLowerCase()));
   const none = loading || !state.secrets.length ? "disabled" : "";
@@ -534,12 +542,28 @@ function renderMain(loading = false, error = null) {
   bindMain();
   const c = $("#main .content");
   if (c) c.scrollTop = scrollY;
+  restoreInputs(inputs(), idOf, held, typed);
+}
+// A re-render replaces the inputs: keep what was typed, and put the text caret back where it was.
+function restoreInputs(inputs, idOf, held, typed) {
+  inputs.forEach((el) => { if (["newkey", "pwin"].includes(el.id) && typed.has(el.id)) el.value = typed.get(el.id); });
+  const opened = inputs.find((el) => el.id !== "search" && !typed.has(idOf(el)));
+  const kept = held && inputs.find((el) => idOf(el) === held.id);
+  if (opened) {
+    opened.focus({ preventScroll: true });
+    opened.closest("tr")?.scrollIntoView({ block: "nearest" });  // a new key can sort outside the visible part
+  } else if (kept) {
+    kept.focus({ preventScroll: true });
+    kept.setSelectionRange(held.start, held.end);
+  } else if (document.activeElement === document.body && !state.ask) {
+    inputs.find((el) => el.id !== "search")?.focus({ preventScroll: true });
+  }
 }
 
 function bindMain() {
   const m = $("#main");
   const s = $("#search");
-  s.oninput = () => { state.search = s.value; const pos = s.selectionStart; renderMain(); const n = $("#search"); n.focus(); n.setSelectionRange(pos, pos); };
+  s.oninput = () => { state.search = s.value; renderMain(); };
 
   m.querySelectorAll("tr[data-key]").forEach((tr) => {
     const key = tr.dataset.key;
@@ -590,13 +614,11 @@ function bindMain() {
     row.querySelector("[data-unset]")?.addEventListener("click", () => { state.ask = { key, env }; renderMain(); });
     row.querySelector("[data-yes]")?.addEventListener("click", () => { state.edit = null; unsetCell(key, env); });
     row.querySelector("[data-no]")?.addEventListener("click", () => { state.ask = null; renderMain(); });
-    if (!state.ask) { ed.focus({ preventScroll: true }); ed.setSelectionRange(ed.value.length, ed.value.length); }
   }
 
   const af = $("#addform");
   if (af) {
     const k = $("#newkey");
-    if (document.activeElement?.id !== "pwin") k.focus({ preventScroll: true });
     k.onkeydown = (e) => { if (e.key === "Escape") { state.adding = false; renderMain(); } };
     $("#addcancel").onclick = () => { state.adding = false; renderMain(); };
     af.onsubmit = (e) => { e.preventDefault(); addKey(k.value.trim()); };
@@ -612,7 +634,8 @@ function barsHtml() {
 function bindBars() {
   const pb = $("form#pwbar");
   if (!pb) return;
-  const pin = $("#pwin"); pin.focus();
+  const pin = $("#pwin");
+  if (state.view === "allowlist") pin.focus();  // renderMain places the focus itself
   pb.onsubmit = (e) => { e.preventDefault(); if (!pin.value) return; const r = state.pwAsk; state.pwAsk = null; state.pw = pin.value; renderMain(); r(pin.value); };
   $("#pwcancel").onclick = () => { const r = state.pwAsk; state.pwAsk = null; renderMain(); r(null); };
 }
@@ -640,12 +663,16 @@ function startAdd() { state.adding = true; state.search = ""; renderMain(); }
 const listOf = (p) => (state.cache[p] ||= (p === state.project ? state.secrets : []));
 const findIn = (p, key) => listOf(p).find((s) => s.key === key);
 const snapshotRow = (s) => s && { ...s };
-function rerender(project) { if (state.project === project) { state.secrets = listOf(project); renderMain(); } }
+function rerender(project) {
+  if (state.project !== project) return;
+  state.secrets = listOf(project);
+  if (state.view === "project") renderMain();
+}
 
 async function optimistic({ projects, cells = [], apply, run, done, failMsg }) {
   // Remember the touched rows so they can be put back.
   const before = projects.map((p) => [p, listOf(p).map(snapshotRow)]);
-  projects.forEach((p) => { state.inflight[p] = (state.inflight[p] || 0) + 1; });
+  projects.forEach((p) => { state.inflight[p] = (state.inflight[p] || 0) + 1; nextSeq(p); });
   cells.forEach((c) => state.saving.add(c));
   apply(); projects.forEach(rerender);
   try { await run(); if (done) toast(done); }
@@ -655,7 +682,7 @@ async function optimistic({ projects, cells = [], apply, run, done, failMsg }) {
     fail(e, failMsg);
   } finally {
     cells.forEach((c) => state.saving.delete(c));
-    projects.forEach((p) => { state.inflight[p]--; rerender(p); });
+    projects.forEach((p) => { state.inflight[p]--; rerender(p); if (!busyProject(p)) refreshSecrets(p); });
   }
 }
 async function pwFor(...envs) {
@@ -709,12 +736,12 @@ async function deleteRow(key) {
 }
 async function addKey(key) {
   if (!key) return;
-  state.adding = false;
+  state.adding = false; state.search = "";  // a filter could hide the new row
   if (findIn(state.project, key)) return startEdit(key, "development");
   const project = state.project;
-  upsert(project, key, { placeholder: true });
-  startEdit(key, "development");
-  act("secret.addkey", { project, key }).catch((e) => { state.cache[project] = listOf(project).filter((s) => s.key !== key); rerender(project); fail(e, `Adding ${key}`); });
+  optimistic({ projects: [project],
+    apply: () => { upsert(project, key, { placeholder: true }); state.secrets = listOf(project); startEdit(key, "development"); },
+    run: () => act("secret.addkey", { project, key }), failMsg: `Adding ${key}` });
 }
 // Drag = move, ⌥-drag = copy. Either a whole key onto another project (each
 // environment keeps its value), or one value onto another environment.

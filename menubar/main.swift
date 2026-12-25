@@ -36,10 +36,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         popover.contentSize = NSSize(width: 880, height: 600)
         popover.behavior = .transient
         // Activating from a status-bar click is asynchronous: the popover window cannot become key until the app is
-        // active, so the focus set right after show() can be ignored. Re-assert it once activation completes.
-        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self = self, self.popover.isShown else { return }
-            self.focusWebView()
+        // active, so the focus set right after show() can be ignored. Re-assert it once activation completes, once the
+        // popover has finished opening (activation doesn't fire if the app already was active), and whenever its
+        // window becomes key again.
+        for name in [NSApplication.didBecomeActiveNotification, NSPopover.didShowNotification, NSWindow.didBecomeKeyNotification] {
+            NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
+                guard let self = self, self.popover.isShown else { return }
+                if let window = note.object as? NSWindow, window !== self.webView.window { return }
+                self.focusWebView()
+            }
         }
         loadWhenReady(attempts: 40)
     }
