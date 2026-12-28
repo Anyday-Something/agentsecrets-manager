@@ -143,6 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKUIDelegate, WKScript
         window.makeKey()
         window.makeFirstResponder(nil)
         window.makeFirstResponder(webView)
+        webView.evaluateJavaScript("focusInput()")
     }
 
     @objc func openInBrowser() { if let url = appURL { NSWorkspace.shared.open(url) } }

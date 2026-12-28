@@ -395,7 +395,8 @@ async function refreshAll(manual = false) {
   // 2. Fresh: CLI lists in parallel, then every project's secrets in parallel.
   const [ok, err] = await Promise.all([loadStatus(), Promise.all([loadWorkspaces(), loadProjects()]).then(() => null, (e) => e)]);
   if (!ok) { renderProjects(); return; }
-  if (err) { $("#main").innerHTML = `<div class="empty"><h2>Something went wrong</h2><pre class="err" style="text-align:left">${esc(err.message)}</pre></div>`; return; }
+  // Offline, the snapshot's projects still work: their keys are listed from the keychain.
+  if (err && !state.projects.length) { $("#main").innerHTML = `<div class="empty"><h2>Something went wrong</h2><pre class="err" style="text-align:left">${esc(err.message)}</pre></div>`; return; }
   if (state.project && !state.cache[state.project]) loadSecrets();
   const order = [state.project, ...state.projects.map((p) => p.name).filter((n) => n !== state.project)].filter(Boolean);
   order.forEach((n) => { if (!busyProject(n)) refreshSecrets(n); });
@@ -558,6 +559,13 @@ function restoreInputs(inputs, idOf, held, typed) {
   } else if (document.activeElement === document.body && !state.ask) {
     inputs.find((el) => el.id !== "search")?.focus({ preventScroll: true });
   }
+}
+
+// On open, WebKit focuses the first control (the Machine picker), which has no caret. The app calls this to
+// put it in a text field instead.
+function focusInput() {
+  if (document.activeElement.matches("input,textarea") || $(".dialog")) return;
+  $("#search, #newdomain")?.focus({ preventScroll: true });
 }
 
 function bindMain() {

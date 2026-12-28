@@ -11,6 +11,7 @@ Hosts added in the UI work the same way: the CLI runs on that machine over
 Only the Python standard library is used. Run:  python3 agentsecrets_gui.py
 """
 
+import codecs
 import contextlib
 import errno
 import fcntl
@@ -173,7 +174,9 @@ def clean(text):
         if SPINNER.match(line) and line.strip():
             continue
         lines.append(line)
-    out = "\n".join(lines)
+    # A server outage puts a whole HTML error page in the CLI's message: keep only its title.
+    out = re.sub(r"<!doctype html.*?(?:<title>(.*?)</title>.*?)?(?:</html>|\Z)", lambda m: m.group(1) or "",
+                 "\n".join(lines), flags=re.S | re.I)
     return re.sub(r"\n{3,}", "\n\n", out).strip("\n")
 
 
@@ -224,6 +227,7 @@ def run_cli(args, cwd=None, env_name=None, answers=(), timeout=90):
                 os._exit(127)
 
         buf, pos, pending = "", 0, list(answers)
+        decoder = codecs.getincrementaldecoder("utf-8")("replace")  # a read can end inside a character
         deadline = time.time() + timeout
         while True:
             if time.time() > deadline:
@@ -243,7 +247,7 @@ def run_cli(args, cwd=None, env_name=None, answers=(), timeout=90):
                     break
                 # Don't answer the TUI's terminal queries (cursor position, background
                 # colour): a reply can land in a text prompt as typed input.
-                buf += chunk.decode("utf-8", "replace")
+                buf += decoder.decode(chunk)
             if pending:
                 m = re.search(pending[0][0], ANSI.sub("", buf[pos:]))
                 if m:
@@ -454,17 +458,25 @@ def list_projects():
 
 
 def list_secrets(project):
-    # The cloud list (~0.6 s) is the source of truth; the keychain-only list is
-    # faster but keeps stale and renamed keys, so the UI shows a snapshot instead.
+    # The CLI's cloud list hides failures: with the server down it reports "No secrets
+    # found" and exits 0. So add the keys in the keychain, which needs no server or login.
+    # shortcut: a key deleted on another machine stays listed, until the CLI reports cloud errors.
     d = project_dir(project)
-    code, out = run_cli(["secrets", "list", "--remote"], cwd=d)
-    check(code, out, ok_markers=["No secrets found"])
-    keys = []
-    for cells in table_rows(out):
+    try:
+        cloud = run_cli(["secrets", "list", "--remote"], cwd=d, timeout=20)
+    except CLIError as e:
+        cloud = 1, str(e)
+    local = run_cli(["secrets", "list"], cwd=d)
+    keys = {}
+    for cells in table_rows(cloud[1]) + table_rows(local[1]):
         if len(cells) >= 4:
-            keys.append({"key": cells[0], "development": cells[1] == "*",
-                         "staging": cells[2] == "*", "production": cells[3] == "*"})
-    return keys
+            s = keys.setdefault(cells[0], {"key": cells[0], **dict.fromkeys(ENVS, False)})
+            for env, cell in zip(ENVS, cells[1:]):
+                s[env] = s[env] or cell == "*"
+    if not keys:
+        for code, out in (cloud, local):
+            check(code, out, ok_markers=["No secrets found"])
+    return list(keys.values())
 
 
 # ---------- workspace allowlist ----------
