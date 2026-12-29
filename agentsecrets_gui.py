@@ -54,7 +54,7 @@ PASSWORD_PROMPT = r"Enter your AgentSecrets password"
 # read-only commands run in parallel.
 CLI_LOCK = threading.Lock()
 READ_ONLY = [c.split() for c in ("status", "workspace list", "project list", "secrets list",
-                                  "workspace allowlist list", "workspace allowlist logs")]
+                                  "workspace allowlist list", "workspace allowlist logs", "server status")]
 
 
 def is_read_only(args):
@@ -180,11 +180,12 @@ def clean(text):
     return re.sub(r"\n{3,}", "\n\n", out).strip("\n")
 
 
-def run_cli(args, cwd=None, env_name=None, answers=(), timeout=90):
+def run_cli(args, cwd=None, env_name=None, answers=(), timeout=90, server=None):
     """Run `agentsecrets <args>` in a pty.
 
     `answers` is a list of (regex, text) pairs: when regex appears in the output
     (after the previous match), `text` is typed into the terminal, in order.
+    `server` replaces the AgentSecrets server for this command (this Mac only).
     Returns (exit_code, cleaned_output).
     """
     host = current_host()
@@ -199,6 +200,8 @@ def run_cli(args, cwd=None, env_name=None, answers=(), timeout=90):
         env["AGENTSECRETS_ENV"] = env_name
     else:
         env.pop("AGENTSECRETS_ENV", None)
+    if server:
+        env["AGENTSECRETS_SERVER_URL"] = server
     if host:
         cmd = ["env", "-u", "AGENTSECRETS_PROJECT_DIR", "-u", "AGENTSECRETS_ENV",
                "TERM=screen-256color", "COLUMNS=200", "LINES=50"]
@@ -581,6 +584,125 @@ sys.exit(subprocess.call([cli, "secrets", "set"] + ["%s=%s" % (k, os.environ[k])
 """
 
 
+# ---------- local first ----------
+# `secrets set` writes the keychain, then the cloud. To save without waiting for the
+# cloud, it runs against this app's own /local-store endpoint, which accepts the
+# encrypted upload and drops it. The key is then queued (names only, never values)
+# and pushed from the keychain in the background until the cloud has it.
+# shortcut: last write wins, a push overwrites a newer value set on another machine.
+
+LOCAL_STORE = "http://127.0.0.1:%d/local-store/api" % PORT
+# Also answers the CLI's session refresh, which it insists on before touching the
+# keychain. Only used while the cloud is down, so it can't race with a real refresh.
+LOCAL_STORE_OFFLINE = "http://127.0.0.1:%d/local-store-offline/api" % PORT
+QUEUE_LOCK = threading.RLock()  # the queue file
+PUSH_LOCK = threading.Lock()    # one push run at a time
+PUSH_WAKE = threading.Event()
+PUSH = {"error": "", "password": ""}  # the password is only kept in memory, for production keys
+
+
+def load_unpushed():
+    """{project: {"KEY|env": id}}; the id changes with every save."""
+    with QUEUE_LOCK:
+        return _read_json(data_file("unpushed.json"))
+
+
+def edit_unpushed(change):
+    with QUEUE_LOCK:
+        data = load_unpushed()
+        change(data)
+        path = data_file("unpushed.json")
+        fd = os.open(path + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            json.dump({p: cells for p, cells in data.items() if cells}, f, indent=1)
+        os.replace(path + ".tmp", path)
+
+
+def cloud_up():
+    try:
+        return run_cli(["server", "status"], timeout=15)[0] == 0
+    except CLIError:
+        return False
+
+
+def save_secrets(project, pairs, env, password):
+    """Set keys in one environment or "all"."""
+    d = project_dir(project)
+    kv = ["%s=%s" % (k, v) for k, v in pairs.items()]
+    if env == "all":
+        args, env_name = ["secrets", "set", "--all-envs"] + kv, None
+        answers = with_password([(r"Continue\? \(y/n\)", "y\r")], password)
+    else:
+        args, env_name = ["secrets", "set"] + kv, env
+        answers = with_password([], password)
+
+    def save(server=None):
+        return run_cli(args, cwd=d, env_name=env_name, answers=answers, server=server)
+
+    if current_host():  # /local-store isn't reachable from there
+        return check(*save())
+    code, out = save(LOCAL_STORE)
+    if code != 0 and "session" in out.lower():  # the CLI's login token needs a refresh
+        if cloud_up():
+            return check(*save())
+        code, out = save(LOCAL_STORE_OFFLINE)
+    check(code, out)
+    if "could not store secrets in OS keychain" in out:  # e.g. too large for it: the cloud is the only place
+        return check(*save())
+    if password:
+        PUSH["password"] = password
+    cells = {"%s|%s" % (k, e): time.time_ns() for k in pairs for e in (ENVS if env == "all" else [env])}
+    edit_unpushed(lambda data: data.setdefault(project, {}).update(cells))
+    PUSH_WAKE.set()
+    return out
+
+
+def push_unpushed():
+    """Push every queued key from the keychain to the cloud."""
+    with PUSH_LOCK:
+        queue = load_unpushed()
+        if not queue:
+            PUSH["error"] = ""
+            return
+        # Checked first, because a push holds CLI_LOCK and would make saves wait for a dead server.
+        if not cloud_up():
+            PUSH["error"] = "The AgentSecrets cloud can't be reached. Your keys are saved on this Mac and will be pushed when it's back."
+            return
+        errors = []
+        for project, cells in queue.items():
+            for cell, saved in cells.items():
+                key, env = cell.split("|")
+                if env == "production" and not PUSH["password"]:
+                    errors.append("%s (production) is saved on this Mac. Set any production value to enter your password and push it." % key)
+                    continue
+                try:
+                    d = project_dir(project)
+                    code, out = run_cli(["env", "--", "/usr/bin/python3", "-I", "-c", SET_FROM_ENV, cli_path(), d, env, key],
+                                        cwd=d, env_name=env, timeout=60,
+                                        answers=with_password([], PUSH["password"] if env == "production" else ""))
+                    if code != 3:  # 3: no longer in the keychain, so there is nothing to push
+                        check(code, out)
+                except CLIError as e:
+                    errors.append("%s (%s): %s" % (key, env, e))
+                    continue
+
+                def done(data):  # unless it was saved again meanwhile
+                    if data.get(project, {}).get(cell) == saved:
+                        del data[project][cell]
+                edit_unpushed(done)
+        PUSH["error"] = "\n".join(errors)
+
+
+def push_loop():
+    while True:
+        try:
+            push_unpushed()
+        except Exception as e:  # noqa: BLE001
+            PUSH["error"] = "%s: %s" % (type(e).__name__, e)
+        PUSH_WAKE.wait(60)
+        PUSH_WAKE.clear()
+
+
 def delete_secret(project_dir_, key, env, password):
     answers = [(r"\(y/n\)", "y\r")] if env == "production" else []
     check(*run_cli(["secrets", "delete", key], cwd=project_dir_, env_name=env,
@@ -610,6 +732,9 @@ def transfer(src, dst, keys, password, move=True, src_env=None, dst_env=None, pr
         answers = with_password([], password if "production" in (from_env, to_env) else "")
         code, out = run_cli(args, cwd=src_dir, env_name=from_env, answers=answers)
         if code == 3:  # not in the keychain yet: sync it from the cloud once, then retry
+            push_unpushed()  # the pull would overwrite values the cloud doesn't have yet
+            if load_unpushed().get(src):
+                raise CLIError("%s has keys that aren't in the cloud yet. Try again once they are." % src)
             check(*run_cli(["secrets", "pull", "--force"], cwd=src_dir, env_name=from_env))
             code, out = run_cli(args, cwd=src_dir, env_name=from_env, answers=answers)
         check(code, out)
@@ -706,6 +831,7 @@ def handle(action, p):
         if new_name and new_name != name:
             remove_project_dir(name)
             rename_pending(name, new_name)
+            edit_unpushed(lambda data: name in data and data.setdefault(new_name, {}).update(data.pop(name)))
         return out
     if action == "project.delete":
         name = valid_name(p["name"], "Project")
@@ -716,25 +842,20 @@ def handle(action, p):
             raise CLIError(out or "Project was not deleted.")
         remove_project_dir(name)
         remove_pending(name, load_pending().get(name, []))
+        edit_unpushed(lambda data: data.pop(name, None))
         return out
 
     if action == "secret.set":
-        d = project_dir(p["project"])
         pairs = p.get("pairs") or {p["key"].strip(): p.get("value", "")}
         for key in pairs:
             valid_key(key)
-        kv = ["%s=%s" % (k, v) for k, v in pairs.items()]
-        if env == "all":
-            out = check(*run_cli(["secrets", "set", "--all-envs"] + kv, cwd=d,
-                                 answers=with_password([(r"Continue\? \(y/n\)", "y\r")], pw)))
-            remove_pending(p["project"], list(pairs))
-            return out
-        out = check(*run_cli(["secrets", "set"] + kv, cwd=d, env_name=env,
-                             answers=with_password([], pw)))
+        out = save_secrets(valid_name(p["project"], "Project"), pairs, env, pw)
         remove_pending(p["project"], list(pairs))
         return out
     if action == "secret.delete":
         key = valid_key(p["key"])
+        if "%s|%s" % (key, env) in load_unpushed().get(p["project"], {}):
+            push_unpushed()  # the CLI can't delete a key the cloud doesn't know
         return delete_secret(project_dir(p["project"]), key, env, pw)
     if action == "secret.copykeys":
         src, dst = valid_name(p["from"], "Project"), valid_name(p["to"], "Project")
@@ -825,6 +946,16 @@ class Handler(BaseHTTPRequestHandler):
             raise CLIError("Unknown host: %s" % host)
         TARGET.host = host
 
+    def _local_store(self, path):
+        """Stand-in for the AgentSecrets server, see LOCAL_STORE. Keeps nothing."""
+        self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        if path.endswith("/api/secrets/"):
+            return self._send(200, {"data": {}})
+        if path == "/local-store-offline/api/auth/refresh/":
+            # Already expired, so the CLI gets a real session as soon as the cloud is back.
+            return self._send(200, {"access_token": "offline", "expires_at": "2000-01-01T00:00:00Z"})
+        return self._send(503, {"message": "not available in the local store"})
+
     def do_GET(self):
         if not self._allowed():
             return self._send(403, {"error": "forbidden"})
@@ -837,6 +968,8 @@ class Handler(BaseHTTPRequestHandler):
                     return self._send(200, f.read(), "text/html; charset=utf-8")
             if url.path == "/api/hosts":
                 return self._send(200, load_hosts())
+            if url.path == "/api/unpushed":
+                return self._send(200, {"queue": load_unpushed(), "error": "" if current_host() else PUSH["error"]})
             if url.path == "/api/snapshot":
                 with SNAPSHOT_LOCK:
                     return self._send(200, _read_json(data_file("snapshot.json")))
@@ -857,6 +990,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(500, {"error": "%s: %s" % (type(e).__name__, e)})
 
     def do_POST(self):
+        if self._host_ok() and self.path.startswith("/local-store"):
+            return self._local_store(urlparse(self.path).path)
         if not self._host_ok() or not self._token_ok():
             return self._send(403, {"error": "forbidden"})
         url = urlparse(self.path)
@@ -913,6 +1048,7 @@ def main():
     os.close(fd)
     print("AgentSecrets Manager running at", url if sys.stdout.isatty() else base)
     print("Press Ctrl+C to stop.")
+    threading.Thread(target=push_loop, daemon=True).start()
     if "--no-browser" not in sys.argv:
         threading.Timer(0.5, lambda: webbrowser.open(url)).start()
     try:

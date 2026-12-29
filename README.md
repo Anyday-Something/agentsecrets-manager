@@ -25,6 +25,7 @@ The AgentSecrets CLI is great, but juggling `cd`, `project use`, `AGENTSECRETS_E
 - **Drag between environments.** Drag a green tag onto another tag to move that value from `development` to `production`. ⌥ copies it.
 - **Edit in place.** Click a tag and a one-line editor opens right under the row. Press ↵ to save or Esc to cancel. No dialogs, no windows.
 - **Click a name to copy it** for your code or `.env.example`.
+- **Saves locally first.** A new value goes into this Mac's keychain at once and is then pushed to the cloud. If the cloud is down, the tag shows ↑ and the push is retried every minute, also after a restart. Deleting, moving and copying still need the cloud, and so does saving on an ssh machine.
 - **Instant.** It shows the last known lists in about 20 ms and refreshes from the cloud in the background. Switching projects takes milliseconds, and edits are optimistic: they appear at once and roll back if the CLI refuses them.
 - **Values stay secret.** The app never reads or shows a value. Moves are handed from one CLI call to the next, so values never reach the UI.
 - **Allowed domains.** View, add and remove the workspace allowlist (the domains the proxy may send credentials to), with recent activity.

@@ -88,6 +88,7 @@ td.act { text-align: right; white-space: nowrap; width: 1%; padding-left: 4px; p
 .tag:hover { border-color: currentColor; }
 .tag.on[draggable=true] { cursor: grab; }
 .tag.editing { border-color: var(--accent); }
+.tag.unpushed::after { content: " ↑"; color: var(--warn); }
 .tag.pending { animation: pulse 1s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .35; } }
 .tag.dragging { opacity: .4; }
@@ -222,7 +223,7 @@ const I = {
 };
 const state = { host: "", projects: [], project: null, secrets: [], search: "", edit: null, editValue: "", ask: null, askRow: null,
   adding: false, saving: new Set(), drag: null, busyMsg: null, pw: null, pwAsk: null,
-  cache: {}, inflight: {}, seq: {}, view: "project", allow: null, allowErr: null, allowAsk: null, allowInput: "", errors: [] };
+  cache: {}, inflight: {}, seq: {}, unpushed: {}, pushError: "", view: "project", allow: null, allowErr: null, allowAsk: null, allowInput: "", errors: [] };
 
 // ---------- api ----------
 let busyCount = 0;
@@ -360,6 +361,20 @@ async function loadStatus() {
 async function loadWorkspaces() { applyWorkspaces(await api("/api/workspaces")); }
 async function loadProjects() { applyProjects(await api("/api/projects")); }
 
+// Saves land on this Mac first; the server pushes them to the cloud. Watch until everything is there.
+let unpushedTimer;
+async function pollUnpushed() {
+  clearTimeout(unpushedTimer);
+  const r = await api("/api/unpushed").catch(() => null);
+  if (!r) return;
+  const changed = JSON.stringify(r.queue) !== JSON.stringify(state.unpushed);
+  state.unpushed = r.queue;
+  if (changed) rerender(state.project);
+  if (r.error && r.error !== state.pushError) logError("Pushing to the cloud", r.error);
+  state.pushError = r.error;
+  clearTimeout(unpushedTimer);
+  if (Object.keys(r.queue).length) unpushedTimer = setTimeout(pollUnpushed, 3000);
+}
 const busyProject = (p) => (state.inflight[p] || 0) > 0;
 const nextSeq = (p) => (state.seq[p] = (state.seq[p] || 0) + 1);
 // Fetch one project's list from the cloud. Dropped if a change or a newer fetch began meanwhile:
@@ -385,6 +400,7 @@ async function loadSecrets() {
 }
 async function refreshAll(manual = false) {
   if (manual) { state.errors = []; renderErrors(); }
+  pollUnpushed();
   // 1. Instant: last snapshot.
   try {
     const snap = await api("/api/snapshot");
@@ -413,7 +429,7 @@ function applyHosts(h) {
 // Each machine has its own login, projects and cache; nothing carries over.
 function showHost(h) {
   applyHosts(h);
-  Object.assign(state, { projects: [], project: null, secrets: [], cache: {}, inflight: {}, pw: null, allow: null, allowErr: null, view: "project" });
+  Object.assign(state, { projects: [], project: null, secrets: [], cache: {}, inflight: {}, unpushed: {}, pushError: "", pw: null, allow: null, allowErr: null, view: "project" });
   resetEditing();
   $("#who").textContent = ""; $("#workspace").innerHTML = "";
   $("#projects").innerHTML = `<div class="pitem"><span class="spin"></span></div>`;
@@ -471,8 +487,9 @@ const SHORT = { development: "DEV", staging: "STG", production: "PROD" };
 function tagHtml(s, env) {
   const pend = state.saving.has(cellId(s.key, env)) ? " pending" : "";
   const editing = state.edit && state.edit.key === s.key && state.edit.env === env ? " editing" : "";
-  const tip = s[env] ? `${env}: set — click to change, drag to another tag to move (⌥ copy)` : `${env}: unset — click to set`;
-  return `<span class="tag ${s[env] ? "on" : "off"}${pend}${editing}" data-tag="${env}" ${s[env] ? 'draggable="true"' : ""} title="${tip}">${SHORT[env]}</span>`;
+  const waiting = state.unpushed[state.project]?.[cellId(s.key, env)];
+  const tip = waiting ? `${env}: saved on this Mac, not in the cloud yet — click to change` : s[env] ? `${env}: set — click to change, drag to another tag to move (⌥ copy)` : `${env}: unset — click to set`;
+  return `<span class="tag ${s[env] ? "on" : "off"}${pend}${editing}${waiting ? " unpushed" : ""}" data-tag="${env}" ${s[env] ? 'draggable="true"' : ""} title="${tip}">${SHORT[env]}</span>`;
 }
 
 function editorRow(s) {
@@ -683,7 +700,7 @@ async function optimistic({ projects, cells = [], apply, run, done, failMsg }) {
   projects.forEach((p) => { state.inflight[p] = (state.inflight[p] || 0) + 1; nextSeq(p); });
   cells.forEach((c) => state.saving.add(c));
   apply(); projects.forEach(rerender);
-  try { await run(); if (done) toast(done); }
+  try { await run(); pollUnpushed(); if (done) toast(done); }
   catch (e) {
     before.forEach(([p, rows]) => { state.cache[p] = rows; if (state.project === p) state.secrets = rows; });
     if (/incorrect password/i.test(e.message)) state.pw = null;
@@ -929,7 +946,7 @@ async function importEnv() {
       await act("secret.set", { project: state.project, pairs: Object.fromEntries(pairs), env: v.env, password: v.password });
       return pairs;
     } });
-  if (r) { toast(`Imported ${r.length} secrets`); loadSecrets(); }
+  if (r) { toast(`Imported ${r.length} secrets`); loadSecrets(); pollUnpushed(); }
 }
 const native = window.webkit?.messageHandlers?.native;
 function copyText(text) {
